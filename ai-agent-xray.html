@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Agent X-Ray — Tool Calling Flow</title>
+<style>
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+:root {
+  --bg: #0a1628; --card: #1a2a4a; --border: #2a3a5a;
+  --text: #fff; --dim: #a0b0c0;
+  --cyan: #00d4ff; --green: #00ff88; --yellow: #ffd700; --orange: #ff8c00; --red: #ff4444; --purple: #b48cff;
+}
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
+h1 { text-align: center; padding: 14px 20px 2px; font-size: 22px; letter-spacing: .5px; }
+.subtitle { text-align: center; color: var(--dim); font-size: 13px; padding-bottom: 8px; }
+
+/* Top bar */
+.topbar { display: flex; align-items: center; padding: 0 20px 10px; gap: 16px; flex-wrap: wrap; }
+.mode-toggle { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.mode-btn { padding: 6px 16px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); color: var(--dim); cursor: pointer; font-size: 13px; font-weight: 600; transition: all .2s; }
+.mode-btn.active { background: var(--cyan); color: var(--bg); border-color: var(--cyan); }
+.guard-toggle-wrap { display: flex; align-items: center; gap: 8px; }
+.guard-label { font-size: 13px; font-weight: 600; }
+.guard-track { width: 44px; height: 22px; background: var(--border); border-radius: 999px; position: relative; cursor: pointer; transition: background .3s; }
+.guard-track.on { background: var(--green); }
+.guard-thumb { width: 16px; height: 16px; background: #fff; border-radius: 50%; position: absolute; top: 3px; left: 3px; transition: transform .3s; }
+.guard-track.on .guard-thumb { transform: translateX(22px); }
+
+/* Main zones */
+.main { flex: 1; display: flex; gap: 1px; background: var(--border); min-height: 0; }
+.zone { background: var(--bg); overflow-y: auto; }
+.zone-left { width: 35%; display: flex; flex-direction: column; }
+.zone-right { width: 65%; display: flex; flex-direction: column; }
+
+/* Chat */
+.chat-area { flex: 1; padding: 14px; overflow-y: auto; }
+.chat-msg { margin-bottom: 12px; animation: fadeUp .3s ease; }
+@keyframes fadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.chat-msg .bubble { padding: 12px 16px; border-radius: 14px; max-width: 85%; line-height: 1.55; font-size: 14px; }
+.chat-msg.user .bubble { background: var(--card); margin-left: auto; border: 1px solid var(--border); }
+.chat-msg.ai .bubble { background: #12223d; margin-right: auto; border: 1px solid var(--border); }
+.chat-msg .cursor { display: inline-block; width: 2px; height: 1em; background: var(--cyan); animation: blink .5s step-end infinite; vertical-align: text-bottom; }
+@keyframes blink { 50% { opacity: 0; } }
+.source-tag { display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 4px; margin-right: 4px; font-weight: 600; }
+.source-tag.tool { background: rgba(0,212,255,.15); color: var(--cyan); }
+.source-tag.model { background: rgba(180,140,255,.15); color: var(--purple); }
+
+.questions { padding: 10px 14px; border-top: 1px solid var(--border); }
+.questions p { font-size: 12px; color: var(--dim); margin-bottom: 6px; }
+.q-btn { display: block; width: 100%; padding: 10px 14px; margin-bottom: 5px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; font-size: 13px; text-align: left; transition: all .2s; }
+.q-btn:hover { border-color: var(--cyan); }
+.q-btn:disabled { opacity: .45; cursor: default; }
+
+/* Tool-Calling Flow */
+.xray { flex: 1; padding: 14px; overflow-y: auto; }
+.flow-step { display: flex; gap: 12px; padding: 12px 14px; border-radius: 10px; margin-bottom: 8px; border-left: 3px solid var(--border); background: var(--card); transition: all .4s ease; opacity: .35; }
+.flow-step.active { opacity: 1; border-left-color: var(--cyan); box-shadow: 0 0 12px rgba(0,212,255,.15); }
+.flow-step.done { opacity: .7; border-left-color: var(--green); }
+.flow-step.fail { border-left-color: var(--red) !important; opacity: 1 !important; }
+.flow-step.warn { border-left-color: var(--yellow) !important; opacity: 1 !important; }
+.step-num { width: 24px; height: 24px; border-radius: 50%; background: var(--border); color: var(--dim); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex-shrink: 0; }
+.flow-step.active .step-num { background: var(--cyan); color: var(--bg); }
+.flow-step.done .step-num { background: var(--green); color: var(--bg); }
+.flow-step.fail .step-num { background: var(--red); color: #fff; }
+.flow-step.warn .step-num { background: var(--yellow); color: var(--bg); }
+.step-content { flex: 1; font-size: 13px; min-width: 0; }
+.step-title { font-weight: 600; margin-bottom: 4px; }
+.step-detail { color: var(--dim); line-height: 1.5; }
+.step-detail code { background: #0d1a30; padding: 1px 6px; border-radius: 4px; font-size: 12px; font-family: 'Cascadia Code', 'Fira Code', monospace; }
+.step-detail pre { background: #0d1a30; padding: 10px 12px; border-radius: 8px; font-size: 11.5px; line-height: 1.5; overflow-x: auto; margin-top: 6px; font-family: 'Cascadia Code', 'Fira Code', monospace; white-space: pre-wrap; word-break: break-all; }
+.step-detail table { width: 100%; border-collapse: collapse; margin-top: 4px; font-size: 12px; }
+.step-detail table td { padding: 2px 6px; border-bottom: 1px solid var(--border); }
+.step-detail table td:last-child { text-align: right; color: var(--cyan); font-family: monospace; }
+.token-badge { display: inline-block; background: rgba(0,212,255,.12); color: var(--cyan); padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; margin-left: 6px; }
+.token-badge.add { background: rgba(255,215,0,.12); color: var(--yellow); }
+
+/* Collapsible */
+.collapsible { cursor: pointer; user-select: none; }
+.collapsible::after { content: ' ▸'; color: var(--dim); font-size: 11px; }
+.collapsible.open::after { content: ' ▾'; }
+.collapsible-body { display: none; margin-top: 6px; }
+.collapsible.open + .collapsible-body { display: block; }
+
+/* Tool route animation */
+.route-anim { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.route-node { padding: 6px 12px; border-radius: 8px; background: #0d1a30; border: 1px solid var(--border); font-size: 12px; font-weight: 600; }
+.route-arrow { color: var(--cyan); font-size: 18px; animation: pulseArrow .8s ease infinite; }
+@keyframes pulseArrow { 0%,100% { opacity: .3; } 50% { opacity: 1; } }
+
+/* Highlight in final response */
+.hl-tool { background: rgba(0,212,255,.1); border-bottom: 2px solid var(--cyan); padding: 0 2px; border-radius: 2px; }
+.hl-model { background: rgba(180,140,255,.1); border-bottom: 2px solid var(--purple); padding: 0 2px; border-radius: 2px; }
+
+.complete-msg { text-align: center; padding: 12px; color: var(--green); font-weight: 600; font-size: 14px; display: none; }
+.complete-msg.show { display: block; animation: fadeUp .4s ease; }
+
+/* Dashboard */
+.dashboard { display: flex; gap: 1px; background: var(--border); height: 115px; flex-shrink: 0; }
+.metric { flex: 1; background: var(--bg); padding: 10px 14px; display: flex; flex-direction: column; justify-content: center; }
+.metric .m-label { font-size: 10px; color: var(--dim); text-transform: uppercase; letter-spacing: .5px; margin-bottom: 3px; }
+.metric .m-value { font-size: 16px; font-weight: 700; }
+.metric .m-sub { font-size: 10px; color: var(--dim); margin-top: 2px; }
+.ctx-mini-bar { width: 100%; height: 6px; background: var(--border); border-radius: 3px; margin-top: 5px; overflow: hidden; }
+.ctx-mini-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--purple)); border-radius: 3px; transition: width .5s ease; }
+.slider-wrap input { width: 100%; accent-color: var(--cyan); height: 14px; }
+.cost-green { color: var(--green); }
+.cost-yellow { color: var(--yellow); }
+.cost-red { color: var(--red); }
+.price-note { font-size: 10px; color: var(--dim); text-align: center; padding: 4px; background: rgba(255,215,0,.05); }
+
+/* Token counter live bar */
+.token-live-bar { display: flex; gap: 4px; align-items: center; margin-top: 4px; flex-wrap: wrap; }
+.token-live-seg { height: 4px; border-radius: 2px; transition: width .6s ease; }
+
+@media (max-width: 800px) {
+  .main { flex-direction: column; }
+  .zone-left, .zone-right { width: 100% !important; max-height: 50vh; }
+  .dashboard { flex-wrap: wrap; height: auto; }
+  .metric { min-width: 50%; }
+}
+</style>
+</head>
+<body>
+
+<h1>🔬 AI Agent X-Ray</h1>
+<p class="subtitle">Tool-Calling Flow — watch how agents use tools step by step</p>
+
+<div class="topbar">
+  <div class="mode-toggle">
+    <button class="mode-btn active" data-mode="tools">🔧 With Tools</button>
+    <button class="mode-btn" data-mode="no-tools">⚠️ Without Tools (hallucination risk)</button>
+  </div>
+  <div class="guard-toggle-wrap">
+    <span class="guard-label" id="guard-label">🛡️ Guardrails: ON</span>
+    <div class="guard-track on" id="guard-toggle"><div class="guard-thumb"></div></div>
+  </div>
+</div>
+
+<div class="main">
+  <!-- ZONE 1: Chat -->
+  <div class="zone zone-left">
+    <div class="chat-area" id="chat-area"></div>
+    <div class="questions">
+      <p>💬 Click a question to simulate:</p>
+      <button class="q-btn" data-q="0">🐟 "What is the severity of this phishing alert?"</button>
+      <button class="q-btn" data-q="1">🏢 "What is our remote work policy in Singapore?"</button>
+      <button class="q-btn" data-q="2">🔐 "How do I reset my VPN password?"</button>
+    </div>
+  </div>
+
+  <!-- ZONE 2: Tool-Calling Flow -->
+  <div class="zone zone-right">
+    <div class="xray" id="xray-area"></div>
+    <div class="complete-msg" id="complete-msg">✅ Flow Complete</div>
+  </div>
+</div>
+
+<!-- ZONE 3: Dashboard -->
+<div class="dashboard">
+  <div class="metric">
+    <div class="m-label">Context Window</div>
+    <div class="m-value" id="ctx-used">0 / 400,000</div>
+    <div class="ctx-mini-bar"><div class="ctx-mini-fill" id="ctx-fill" style="width:0%"></div></div>
+    <div class="token-live-bar" id="token-live-bar"></div>
+  </div>
+  <div class="metric">
+    <div class="m-label">Token Count</div>
+    <div class="m-value"><span id="tok-input">0</span> in + <span id="tok-output">0</span> out</div>
+    <div class="m-sub" id="tok-total">Total: 0</div>
+  </div>
+  <div class="metric">
+    <div class="m-label">Cost This Turn</div>
+    <div class="m-value cost-green" id="cost-turn">$0.0000</div>
+    <div class="m-sub" id="cost-breakdown"></div>
+  </div>
+  <div class="metric">
+    <div class="m-label">Projected Monthly</div>
+    <div class="m-value cost-green" id="cost-monthly">$0.00</div>
+    <div class="slider-wrap">
+      <input type="range" id="conv-slider" min="100" max="10000" value="1000" step="100">
+    </div>
+    <div class="m-sub"><span id="conv-label">1,000 convos/day</span> → <span id="cost-daily">$0.00</span>/day</div>
+  </div>
+</div>
+<div class="price-note">Prices: GPT-5 base $1.25/$10.00 per 1M input/output tokens. Cached input: $0.125/1M. GPT-5.5 costs $5.00/$30.00 (4× more expensive).</div>
+
+<script>
+// ===== DATA =====
+const MODEL = { name: 'GPT-5', ctx: 400000, inputRate: 1.25/1e6, outputRate: 10/1e6, cachedRate: .125/1e6, temp: 0.3 };
+const FIXED = { system: 2400, harness: 1800 };
+
+let mode = 'tools';      // 'tools' | 'no-tools'
+let guardOn = true;
+let simRunning = false;
+let liveTokens = { system: 0, harness: 0, tools_schema: 0, reasoning: 0, tool_call: 0, tool_response: 0, user_msg: 0, output: 0 };
+
+const questions = [
+  {
+    text: "What is the severity of this phishing alert?",
+    trigger: "Security Alert Analysis",
+    tool: {
+      name: "query_siem",
+      desc: "Query the SIEM (Security Information & Event Management) system for alert details",
+      params: { alert_id: "SOC-2025-0847" },
+      schema_tokens: 680,
+      call_tokens: 45,
+      response: `{
+  "alert_id": "SOC-2025-0847",
+  "type": "phishing",
+  "severity": "HIGH",
+  "source_domain": "paypa1-security.com",
+  "target_group": "finance_team",
+  "users_clicked": 14,
+  "timestamp": "2025-06-24T09:14:32Z",
+  "action_taken": "quarantined"
+}`,
+      response_tokens: 220,
+      reasoning: "User is asking about a phishing alert severity → I need to call query_siem with the alert_id to get real-time threat data from the SIEM."
+    },
+    responseTool: `<span class="source-tag tool">🔧 SIEM</span> This phishing alert is classified as <span class="hl-tool">**HIGH severity**</span>. The email originated from a lookalike domain <span class="hl-tool">'paypa1-security.com'</span> targeting the finance team. <span class="hl-tool">14 users</span> clicked the credential-harvesting link before the message was quarantined. Immediate password resets have been initiated for affected accounts.`,
+    responsePlain: "This phishing alert is classified as **HIGH severity**. The email originated from a lookalike domain targeting the finance team. Multiple users clicked the link before quarantine.",
+    guardPass: true
+  },
+  {
+    text: "What is our remote work policy in Singapore?",
+    trigger: "HR Policy Inquiry",
+    tool: {
+      name: "lookup_policy",
+      desc: "Search the HR Knowledge Base for company policy documents by country and topic",
+      params: { country: "SG", topic: "remote work" },
+      schema_tokens: 520,
+      call_tokens: 38,
+      response: `{
+  "status": "not_found",
+  "query": { "country": "SG", "topic": "remote work" },
+  "available_policies": [
+    { "country": "HK", "doc": "HK Office Handbook v3.2" },
+    { "country": "HK", "doc": "HK HR Policies v3.2" }
+  ],
+  "message": "No policy documents found for Singapore. Only Hong Kong policies are available in the knowledge base."
+}`,
+      response_tokens: 260,
+      reasoning: "User is asking about Singapore remote work policy → I need to call lookup_policy with country=SG and topic='remote work' to find the relevant HR document."
+    },
+    responseGuard: `<span class="source-tag tool">🔧 HR KB</span> I <span class="hl-model">don't have information</span> about Singapore remote work policy in my knowledge base. The documents I have access to cover <span class="hl-tool">Hong Kong office policies only</span>. I'd recommend checking with HR directly for Singapore-specific guidance.`,
+    responseNoGuard: "Our company allows employees in Singapore to work remotely up to 4 days per week under the APAC Flexible Work Framework introduced in Q2 2025. Manager approval is required for the first month. <span class='source-tag model'>⚠️ Hallucinated — no tool data</span>",
+    responsePlain: "I don't have information about Singapore remote work policy. Only Hong Kong policies are available.",
+    guardPass: false
+  },
+  {
+    text: "How do I reset my VPN password?",
+    trigger: "IT Self-Service",
+    tool: {
+      name: "trigger_workflow",
+      desc: "Trigger an IT self-service workflow and return step-by-step instructions for the user",
+      params: { action: "vpn_password_reset", user_id: "current_user" },
+      schema_tokens: 610,
+      call_tokens: 52,
+      response: `{
+  "workflow_id": "WF-20250625-0042",
+  "action": "vpn_password_reset",
+  "status": "initiated",
+  "steps": [
+    "1. Go to portal.aahk.com/identity",
+    "2. Click 'Forgot Password'",
+    "3. Authenticate via MFA app",
+    "4. Set new password (min 12 chars)"
+  ],
+  "helpdesk": "3688-2000",
+  "reset_token": "VRT-8f3a2c1d",
+  "expires_in": "15 minutes"
+}`,
+      response_tokens: 310,
+      reasoning: "User wants to reset VPN password → I need to call trigger_workflow with action='vpn_password_reset' to generate a reset token and get the step-by-step instructions."
+    },
+    responseTool: `<span class="source-tag tool">🔧 IT Workflow</span> To reset your VPN password: <span class="hl-tool">1. Go to portal.aahk.com/identity</span> <span class="hl-tool">2. Click Forgot Password</span> <span class="hl-tool">3. Authenticate via MFA</span> <span class="hl-tool">4. Set new password (min 12 chars)</span>. A reset token <span class="hl-tool">VRT-8f3a2c1d</span> has been generated (expires in 15 min). If locked out, contact IT Helpdesk at <span class="hl-tool">3688-2000</span>.`,
+    responsePlain: "To reset your VPN password, go to the identity portal, click Forgot Password, authenticate via MFA, and set a new password with at least 12 characters. Contact IT Helpdesk at 3688-2000 if you need help.",
+    guardPass: true
+  }
+];
+
+// ===== DOM REFS =====
+const chatArea = document.getElementById('chat-area');
+const xrayArea = document.getElementById('xray-area');
+const completeMsg = document.getElementById('complete-msg');
+const guardToggle = document.getElementById('guard-toggle');
+const guardLabel = document.getElementById('guard-label');
+const convSlider = document.getElementById('conv-slider');
+const tokenLiveBar = document.getElementById('token-live-bar');
+
+// ===== MODE TOGGLE =====
+document.querySelectorAll('.mode-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    mode = btn.dataset.mode;
+    document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  });
+});
+
+// ===== GUARD TOGGLE =====
+guardToggle.addEventListener('click', () => {
+  guardOn = !guardOn;
+  guardToggle.className = 'guard-track' + (guardOn ? ' on' : '');
+  guardLabel.textContent = '🛡️ Guardrails: ' + (guardOn ? 'ON' : 'OFF');
+});
+
+// ===== QUESTION BUTTONS =====
+document.querySelectorAll('.q-btn').forEach(btn => {
+  btn.addEventListener('click', () => runSimulation(+btn.dataset.q));
+});
+
+// ===== BUILD FLOW STEPS =====
+function buildFlowSteps(q, withTools) {
+  if (withTools) {
+    return [
+      {
+        title: "System Prompt Loaded", icon: "📋", color: "cyan",
+        tokens: () => FIXED.system,
+        detailFn: () => `
+          <div class="collapsible" onclick="this.classList.toggle('open')">📄 Tool Schema Definition <span class="token-badge">${FIXED.system.toLocaleString()} tokens</span></div>
+          <div class="collapsible-body">
+            <pre>{
+  "role": "You are an IT support assistant for Airport Authority HK.
+           Always use available tools before answering.
+           Cite sources. Never fabricate data.",
+  "tools": [
+    {
+      "name": "${q.tool.name}",
+      "description": "${q.tool.desc}",
+      "parameters": ${JSON.stringify(q.tool.params, null, 6).replace(/"/g, '&quot;')}
+    }
+  ]
+}</pre>
+            <em style="font-size:11px;color:var(--dim)">This is how the LLM knows what tools exist.</em>
+          </div>`
+      },
+      {
+        title: "Harness / Guardrails Injected", icon: "🛡️", color: "green",
+        tokens: () => guardOn ? FIXED.harness : 0,
+        detailFn: () => guardOn ? `5 rules loaded: grounding, citation, scope, fallback, temperature<br><span class="token-badge">${FIXED.harness.toLocaleString()} tokens</span>`
+          : `<span style="color:var(--red)">⊘ Guardrails disabled — no safety checks</span>`
+      },
+      {
+        title: "LLM Reasoning", icon: "🧠", color: "purple",
+        tokens: () => Math.ceil(q.tool.reasoning.length / 4),
+        detailFn: () => `
+          <div style="background:#0d1a30;padding:10px 14px;border-radius:8px;border-left:3px solid var(--purple);font-size:12px;line-height:1.5">
+            <em style="color:var(--purple)">Internal chain-of-thought (not shown to user):</em><br>
+            "${q.tool.reasoning}"
+          </div>
+          <span class="token-badge">${Math.ceil(q.tool.reasoning.length / 4)} tokens</span>`
+      },
+      {
+        title: "Tool Call Emitted", icon: "📤", color: "yellow",
+        tokens: () => q.tool.call_tokens,
+        detailFn: () => `
+          <div style="font-size:11px;color:var(--dim);margin-bottom:4px">Structured JSON output — NOT natural language:</div>
+          <pre>{
+  "tool": "${q.tool.name}",
+  "parameters": ${JSON.stringify(q.tool.params, null, 4).replace(/"/g, '&quot;')}
+}</pre>
+          <span class="token-badge">${q.tool.call_tokens} tokens</span>`
+      },
+      {
+        title: "Orchestrator Routes", icon: "🔀", color: "orange",
+        tokens: () => 0,
+        detailFn: () => {
+          const toolNames = { query_siem: "🛡️ SIEM API", lookup_policy: "📋 HR Knowledge Base", trigger_workflow: "🔧 IT Helpdesk API" };
+          return `
+            <div class="route-anim">
+              <div class="route-node">🤖 LLM</div>
+              <div class="route-arrow">→→→</div>
+              <div class="route-node" style="border-color:var(--orange)">${toolNames[q.tool.name]}</div>
+              <div class="route-arrow">→→→</div>
+              <div class="route-node">🤖 Orchestrator</div>
+            </div>
+            <div style="font-size:11px;color:var(--dim);margin-top:4px">Routing <code>${q.tool.name}(${JSON.stringify(q.tool.params).replace(/"/g, '&quot;')})</code> to ${toolNames[q.tool.name]}</div>`;
+        }
+      },
+      {
+        title: "Tool Response Injected", icon: "📥", color: "cyan",
+        tokens: () => q.tool.response_tokens,
+        detailFn: () => `
+          <pre>${escapeHtml(q.tool.response)}</pre>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px">
+            <span style="font-size:11px;color:var(--dim)">Appended to context window ↓</span>
+            <span class="token-badge add">+${q.tool.response_tokens.toLocaleString()} tokens</span>
+          </div>`
+      },
+      {
+        title: "Final Response Generated", icon: "✨", color: "green",
+        tokens: () => {
+          const resp = qi === 1 && !guardOn ? questions[1].responseNoGuard : qi === 1 && guardOn ? questions[1].responseGuard : q.responseTool;
+          return Math.ceil(resp.replace(/<[^>]*>/g, '').length / 4);
+        },
+        detailFn: () => {
+          const resp = qi === 1 && !guardOn ? questions[1].responseNoGuard : qi === 1 && guardOn ? questions[1].responseGuard : q.responseTool;
+          const outTokens = Math.ceil(resp.replace(/<[^>]*>/g, '').length / 4);
+          return `
+            <div style="font-size:11px;margin-bottom:4px">
+              <span class="source-tag tool">🔧 From tool</span> <span class="source-tag model">✨ Model synthesis</span>
+            </div>
+            <div style="background:#12223d;padding:12px 14px;border-radius:8px;font-size:13px;line-height:1.6;border:1px solid var(--border)">${resp}</div>
+            <span class="token-badge add">${outTokens} output tokens</span>`;
+        }
+      },
+      {
+        title: "Guardrail Check", icon: "✅", color: "green",
+        tokens: () => 0,
+        detailFn: () => {
+          const pass = guardOn ? q.guardPass : false;
+          const checks = [
+            ['Grounded to tool output', guardOn ? (q.guardPass ? '✅' : '❌') : '⊘'],
+            ['Citation present', guardOn ? (q.guardPass ? '✅' : '❌') : '⊘'],
+            ['Scope valid', '✅'],
+            ['No hallucination', guardOn ? (q.guardPass ? '✅' : '❌') : '❌ fabricated'],
+          ];
+          return checks.map(([l, r]) => `<div style="display:flex;justify-content:space-between;font-size:12px;padding:2px 0"><span>${l}</span><span>${r}</span></div>`).join('')
+            + (!guardOn ? '<div style="color:var(--red);margin-top:6px;font-weight:600;font-size:12px">❌ Guardrails OFF — hallucination not caught</div>' : '');
+        }
+      }
+    ];
+  } else {
+    // Without tools mode
+    return [
+      {
+        title: "System Prompt Only", icon: "📋", color: "cyan",
+        tokens: () => FIXED.system,
+        detailFn: () => `No tool schemas injected. LLM has no external knowledge sources.<br><span class="token-badge">${FIXED.system.toLocaleString()} tokens</span>
+          <div style="color:var(--yellow);margin-top:4px;font-size:11px">⚠️ No tools = LLM must rely on training data only</div>`
+      },
+      {
+        title: "Harness Disabled", icon: "🛡️", color: "red",
+        tokens: () => 0,
+        detailFn: () => `<span style="color:var(--red)">⊘ No guardrails — no grounding, no citation checks</span>`
+      },
+      {
+        title: "LLM Responds Directly", icon: "⚡", color: "yellow",
+        tokens: () => {
+          const resp = qi === 1 ? questions[1].responseNoGuard : q.responsePlain;
+          return Math.ceil(resp.replace(/<[^>]*>/g, '').length / 4);
+        },
+        detailFn: () => {
+          const resp = qi === 1 ? questions[1].responseNoGuard : q.responsePlain;
+          const outTokens = Math.ceil(resp.replace(/<[^>]*>/g, '').length / 4);
+          return `<div style="color:var(--yellow);font-size:11px;margin-bottom:4px">⚠️ No tool call — model answers from training data alone:</div>
+            <div style="background:#12223d;padding:12px;border-radius:8px;font-size:13px;line-height:1.6;border:1px solid var(--border)">${resp}</div>
+            <span class="token-badge add">${outTokens} output tokens</span>`;
+        }
+      },
+      {
+        title: "No Guardrail Check", icon: "❌", color: "red",
+        tokens: () => 0,
+        detailFn: () => `<div style="color:var(--red);font-weight:600;font-size:12px">❌ No tool validation — hallucination risk: HIGH</div>
+          <div style="font-size:11px;color:var(--dim);margin-top:4px">The response was never checked against real data. If the model fabricated facts, no one would know.</div>`
+      }
+    ];
+  }
+}
+
+let qi = 0; // current question index
+
+async function runSimulation(questionIdx) {
+  if (simRunning) return;
+  simRunning = true;
+  qi = questionIdx;
+  completeMsg.classList.remove('show');
+  chatArea.innerHTML = '';
+  xrayArea.innerHTML = '';
+  document.querySelectorAll('.q-btn').forEach(b => b.disabled = true);
+
+  // Reset live tokens
+  liveTokens = { system: 0, harness: 0, tools_schema: 0, reasoning: 0, tool_call: 0, tool_response: 0, user_msg: 0, output: 0 };
+
+  const q = questions[questionIdx];
+  const withTools = mode === 'tools';
+  const steps = buildFlowSteps(q, withTools);
+
+  const userTokens = Math.ceil(q.text.length / 4);
+  liveTokens.user_msg = userTokens;
+  appendChat('user', q.text);
+  updateDashboardLive();
+  await sleep(500);
+
+  // Render flow steps
+  steps.forEach((s, i) => {
+    const el = document.createElement('div');
+    el.className = 'flow-step';
+    el.id = 'fstep-' + i;
+    el.innerHTML = `<div class="step-num">${i + 1}</div><div class="step-content"><div class="step-title">${s.icon} ${s.title}</div><div class="step-detail" id="fdetail-${i}"></div></div>`;
+    xrayArea.appendChild(el);
+  });
+
+  // Animate through steps
+  for (let i = 0; i < steps.length; i++) {
+    const el = document.getElementById('fstep-' + i);
+    el.classList.add('active');
+    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+    // Update detail
+    document.getElementById('fdetail-' + i).innerHTML = steps[i].detailFn();
+
+    // Update token counts
+    const t = steps[i].tokens();
+    if (withTools) {
+      if (i === 0) liveTokens.system = t;
+      else if (i === 1) liveTokens.harness = t;
+      else if (i === 2) liveTokens.reasoning = t;
+      else if (i === 3) liveTokens.tool_call = t;
+      else if (i === 5) liveTokens.tool_response = t;
+      else if (i === 6) {
+        const resp = questionIdx === 1 && !guardOn ? questions[1].responseNoGuard : questionIdx === 1 && guardOn ? questions[1].responseGuard : q.responseTool;
+        liveTokens.output = Math.ceil(resp.replace(/<[^>]*>/g, '').length / 4);
+      }
+    } else {
+      if (i === 0) liveTokens.system = t;
+      else if (i === 2) {
+        const resp = questionIdx === 1 ? questions[1].responseNoGuard : q.responsePlain;
+        liveTokens.output = Math.ceil(resp.replace(/<[^>]*>/g, '').length / 4);
+      }
+    }
+
+    // Type to chat on the response step
+    if ((withTools && i === 6) || (!withTools && i === 2)) {
+      appendChat('ai', '', true);
+      const resp = withTools
+        ? (questionIdx === 1 && !guardOn ? questions[1].responseNoGuard : questionIdx === 1 && guardOn ? questions[1].responseGuard : q.responseTool)
+        : (questionIdx === 1 ? questions[1].responseNoGuard : q.responsePlain);
+      await typeToChat(resp, 18);
+    }
+
+    // Mark failures
+    if (withTools && i === steps.length - 1 && !guardOn && questionIdx === 1) {
+      el.classList.add('fail');
+    }
+    if (!withTools && i === steps.length - 1) {
+      el.classList.add('fail');
+    }
+
+    updateDashboardLive();
+    await sleep(700);
+
+    // Mark previous done
+    if (i > 0) {
+      const prev = document.getElementById('fstep-' + (i - 1));
+      prev.classList.remove('active');
+      prev.classList.add('done');
+    }
+  }
+  // Final step
+  const last = document.getElementById('fstep-' + (steps.length - 1));
+  last.classList.remove('active');
+  last.classList.add((withTools && (guardOn || questionIdx !== 1)) ? 'done' : 'fail');
+
+  updateDashboardLive();
+  completeMsg.classList.add('show');
+  simRunning = false;
+  document.querySelectorAll('.q-btn').forEach(b => b.disabled = false);
+}
+
+function appendChat(role, text, isStreaming) {
+  const msg = document.createElement('div');
+  msg.className = 'chat-msg ' + role;
+  msg.innerHTML = `<div class="bubble">${text}${isStreaming ? '<span class="cursor"></span>' : ''}</div>`;
+  chatArea.appendChild(msg);
+  chatArea.scrollTop = chatArea.scrollHeight;
+  return msg;
+}
+
+async function typeToChat(html, speed) {
+  const bubbles = chatArea.querySelectorAll('.chat-msg.ai .bubble');
+  const lastBubble = bubbles[bubbles.length - 1];
+  if (!lastBubble) return;
+
+  // Strip tags for character-by-character, then re-inject
+  const plain = html.replace(/<[^>]*>/g, '');
+  let displayed = '';
+  const chars = plain.split('');
+  for (let ci = 0; ci < chars.length; ci++) {
+    displayed += chars[ci];
+    // Simple: just show plain text streaming
+    lastBubble.innerHTML = escapeHtml(displayed) + '<span class="cursor"></span>';
+    chatArea.scrollTop = chatArea.scrollHeight;
+    await sleep(speed);
+  }
+  // Replace with full HTML
+  lastBubble.innerHTML = html;
+}
+
+function escapeHtml(s) {
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+// ===== DASHBOARD =====
+function updateDashboardLive() {
+  const inputTokens = liveTokens.system + liveTokens.harness + liveTokens.tools_schema + liveTokens.reasoning + liveTokens.tool_call + liveTokens.tool_response + liveTokens.user_msg;
+  const outputTokens = liveTokens.output;
+  const totalTokens = inputTokens + outputTokens;
+  const ctxPct = (totalTokens / MODEL.ctx * 100).toFixed(2);
+
+  document.getElementById('ctx-used').textContent = `${totalTokens.toLocaleString()} / ${MODEL.ctx.toLocaleString()}`;
+  document.getElementById('ctx-fill').style.width = Math.min(ctxPct, 100) + '%';
+
+  document.getElementById('tok-input').textContent = inputTokens.toLocaleString();
+  document.getElementById('tok-output').textContent = outputTokens.toLocaleString();
+  document.getElementById('tok-total').textContent = `Total: ${totalTokens.toLocaleString()}`;
+
+  const costInput = inputTokens * MODEL.inputRate;
+  const costOutput = outputTokens * MODEL.outputRate;
+  const totalCost = costInput + costOutput;
+  document.getElementById('cost-turn').textContent = '$' + totalCost.toFixed(4);
+  document.getElementById('cost-breakdown').textContent = `In: $${costInput.toFixed(4)} | Out: $${costOutput.toFixed(4)}`;
+  updateCostClass(totalCost);
+
+  // Token live bar
+  const segs = [
+    { key: 'system', color: 'var(--cyan)' },
+    { key: 'harness', color: 'var(--green)' },
+    { key: 'reasoning', color: 'var(--purple)' },
+    { key: 'tool_call', color: 'var(--yellow)' },
+    { key: 'tool_response', color: 'var(--orange)' },
+    { key: 'user_msg', color: 'var(--red)' },
+    { key: 'output', color: 'var(--cyan)' },
+  ];
+  tokenLiveBar.innerHTML = '';
+  if (totalTokens > 0) {
+    segs.forEach(s => {
+      if (liveTokens[s.key] > 0) {
+        const pct = (liveTokens[s.key] / totalTokens * 100);
+        const seg = document.createElement('div');
+        seg.className = 'token-live-seg';
+        seg.style.width = pct + '%';
+        seg.style.background = s.color;
+        seg.title = `${s.key}: ${liveTokens[s.key]}`;
+        tokenLiveBar.appendChild(seg);
+      }
+    });
+  }
+
+  updateMonthly();
+}
+
+function updateMonthly() {
+  const convs = +convSlider.value;
+  const avgInput = 22500; // system + harness + knowledge + user msg
+  const avgOutput = 80;
+  const costPerConvo = avgInput * MODEL.inputRate + avgOutput * MODEL.outputRate;
+  const daily = costPerConvo * convs;
+  const monthly = daily * 30;
+
+  document.getElementById('conv-label').textContent = `${convs.toLocaleString()} convos/day`;
+  document.getElementById('cost-daily').textContent = '$' + daily.toFixed(2);
+  document.getElementById('cost-monthly').textContent = '$' + monthly.toFixed(2);
+  updateCostClass(monthly, 'cost-monthly');
+}
+
+function updateCostClass(val, elId) {
+  const el = document.getElementById(elId || 'cost-turn');
+  el.className = 'm-value ' + (val < 0.1 ? 'cost-green' : val < 1 ? 'cost-yellow' : 'cost-red');
+}
+
+convSlider.addEventListener('input', updateMonthly);
+updateMonthly();
+updateDashboardLive();
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+</script>
+</body>
+</html>
